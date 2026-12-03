@@ -23,11 +23,13 @@ jobs:
       - name: Install Android SDK packages
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          mkdir -p "$SDK_ROOT"
+          mkdir -p "$SDK_ROOT" 2>/dev/null || true
 
           SDKMANAGER="$(find "$SDK_ROOT" -name "sdkmanager" -type f 2>/dev/null | head -n 1)"
 
           if [ -z "$SDKMANAGER" ]; then
+            SDK_ROOT="$HOME/android-sdk"
+            mkdir -p "$SDK_ROOT"
             TMP_ZIP="/tmp/cmdline-tools.zip"
             curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_ZIP"
             mkdir -p "$SDK_ROOT/cmdline-tools/temp"
@@ -37,7 +39,10 @@ jobs:
             SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           fi
 
-          chmod +x "$SDKMANAGER"
+          chmod +x "$SDKMANAGER" 2>/dev/null || sudo chmod +x "$SDKMANAGER" 2>/dev/null || true
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
