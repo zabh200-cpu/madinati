@@ -1,48 +1,7 @@
-name: Build Madinati APK
-
-on:
-  workflow_dispatch:
-    inputs:
-      build_type:
-        description: "نوع البناء (debug أو release)"
-        required: true
-        default: "debug"
-        type: choice
-        options:
-          - debug
-          - release
-  push:
-    branches:
-      - main
-
-permissions:
-  contents: read
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Verify project zip exists
-        run: |
-          if [ ! -f "madinati_android_project.zip" ]; then
-            echo "Error: madinati_android_project.zip not found in repository root."
-            exit 1
-          fi
-
-      - name: Setup Java 17
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-
       - name: Install Android SDK packages
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          mkdir -p "$SDK_ROOT"
+          mkdir -p "$SDK_ROOT" 2>/dev/null || true
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
@@ -61,7 +20,7 @@ jobs:
             SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           fi
 
-          chmod +x "$SDKMANAGER"
+          chmod +x "$SDKMANAGER" 2>/dev/null || sudo chmod +x "$SDKMANAGER" 2>/dev/null || true
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
             "platform-tools" \
@@ -69,55 +28,3 @@ jobs:
             "platforms;android-34" \
             "build-tools;35.0.0" \
             "build-tools;34.0.0"
-
-      - name: Extract project cleanly
-        run: |
-          rm -rf project
-          mkdir -p project
-          unzip -q madinati_android_project.zip -d project
-
-          SUBDIR_COUNT=$(find project -mindepth 1 -maxdepth 1 -type d | wc -l)
-          FILE_COUNT=$(find project -mindepth 1 -maxdepth 1 -type f | wc -l)
-          if [ "$SUBDIR_COUNT" -eq 1 ] && [ "$FILE_COUNT" -eq 0 ]; then
-            INNER_DIR=$(find project -mindepth 1 -maxdepth 1 -type d)
-            if [ -f "$INNER_DIR/gradlew" ] || [ -f "$INNER_DIR/settings.gradle" ] || [ -f "$INNER_DIR/settings.gradle.kts" ]; then
-              mv "$INNER_DIR"/* "$INNER_DIR"/.[!.]* project/ 2>/dev/null || true
-              rmdir "$INNER_DIR" 2>/dev/null || true
-            fi
-          fi
-
-          echo "Project structure:"
-          ls -la project
-
-      - name: Build APK
-        run: |
-          GRADLE_DIR="project"
-          if [ ! -f "$GRADLE_DIR/gradlew" ] && [ -f "project/app/gradlew" ]; then
-            GRADLE_DIR="project/app"
-          fi
-
-          BUILD_VARIANT="${{ inputs.build_type || 'debug' }}"
-          if [ "$BUILD_VARIANT" = "release" ]; then
-            TASK="assembleRelease"
-          else
-            TASK="assembleDebug"
-          fi
-
-          if [ -f "$GRADLE_DIR/gradlew" ]; then
-            chmod +x "$GRADLE_DIR/gradlew"
-            (cd "$GRADLE_DIR" && ./gradlew "$TASK" --no-daemon --stacktrace)
-          else
-            gradle -p "$GRADLE_DIR" "$TASK" --no-daemon --stacktrace
-          fi
-
-      - name: Locate built APKs
-        run: |
-          echo "Generated APKs:"
-          find project -type f -path "*/build/outputs/apk/*/*.apk" -print
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Madinati-APK-${{ inputs.build_type || 'debug' }}
-          path: project/**/build/outputs/apk/*/*.apk
-          if-no-files-found: error
