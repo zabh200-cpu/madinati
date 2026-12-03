@@ -1,4 +1,4 @@
-name: Build Sky Fighter APK
+name: Build Street Driver APK
 
 on:
   workflow_dispatch:
@@ -46,16 +46,16 @@ jobs:
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Create Sky Fighter Jet game project
+      - name: Create Street Driver game project
         run: |
-          mkdir -p sky_fighter/app/src/main/java/com/example/skyfighter
+          mkdir -p street_driver/app/src/main/java/com/example/streetdriver
 
-          cat << 'EOF' > sky_fighter/settings.gradle
-          rootProject.name = "SkyFighter"
+          cat << 'EOF' > street_driver/settings.gradle
+          rootProject.name = "StreetDriver"
           include ':app'
           EOF
 
-          cat << 'EOF' > sky_fighter/build.gradle
+          cat << 'EOF' > street_driver/build.gradle
           buildscript {
             repositories {
               google()
@@ -73,24 +73,24 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > sky_fighter/gradle.properties
+          cat << 'EOF' > street_driver/gradle.properties
           org.gradle.jvmargs=-Xmx2048m
           android.useAndroidX=true
           EOF
 
-          cat << 'EOF' > sky_fighter/app/build.gradle
+          cat << 'EOF' > street_driver/app/build.gradle
           plugins {
             id 'com.android.application'
           }
           android {
-            namespace 'com.example.skyfighter'
+            namespace 'com.example.streetdriver'
             compileSdk 35
             defaultConfig {
-              applicationId "com.example.skyfighter"
+              applicationId "com.example.streetdriver"
               minSdk 24
               targetSdk 35
               versionCode 1
-              versionName "2.0"
+              versionName "1.0"
             }
             buildTypes {
               release {
@@ -100,9 +100,9 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > sky_fighter/app/src/main/AndroidManifest.xml
+          cat << 'EOF' > street_driver/app/src/main/AndroidManifest.xml
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <application android:label="صقور الجو">
+            <application android:label="درايفر المدينة">
               <activity
                 android:name=".MainActivity"
                 android:exported="true"
@@ -116,22 +116,21 @@ jobs:
           </manifest>
           EOF
 
-          cat << 'EOF' > sky_fighter/app/src/main/java/com/example/skyfighter/MainActivity.java
-          package com.example.skyfighter;
+          cat << 'EOF' > street_driver/app/src/main/java/com/example/streetdriver/MainActivity.java
+          package com.example.streetdriver;
 
           import android.app.Activity;
           import android.content.Context;
           import android.graphics.Canvas;
           import android.graphics.Color;
           import android.graphics.Paint;
-          import android.graphics.Path;
+          import android.graphics.RectF;
           import android.os.Bundle;
           import android.os.Handler;
           import android.view.MotionEvent;
           import android.view.View;
 
           import java.util.ArrayList;
-          import java.util.Iterator;
           import java.util.Random;
 
           public class MainActivity extends Activity {
@@ -139,22 +138,467 @@ jobs:
             @Override
             protected void onCreate(Bundle savedInstanceState) {
               super.onCreate(savedInstanceState);
-              setContentView(new AirCombatView(this));
+              setContentView(new DriverWorldView(this));
             }
 
-            static class Bullet {
-              float x, y, vy;
-              Bullet(float x, float y, float vy) {
-                this.x = x; this.y = y; this.vy = vy;
+            static class Person {
+              float x, y, vx, vy;
+              int color;
+              Person(float x, float y, float vx, float vy, int color) {
+                this.x = x; this.y = y; this.vx = vx; this.vy = vy; this.color = color;
               }
             }
 
-            static class EnemyJet {
-              float x, y, speed, size;
-              int hp;
-              EnemyJet(float x, float y, float speed, float size, int hp) {
-                this.x = x; this.y = y; this.speed = speed; this.size = size; this.hp = hp;
+            static class Car {
+              float x, y, angle, speed;
+              int bodyColor;
+              boolean isPolice;
+              Car(float x, float y, float angle, int bodyColor, boolean isPolice) {
+                this.x = x; this.y = y; this.angle = angle; this.bodyColor = bodyColor; this.isPolice = isPolice;
               }
             }
 
-            static class
+            static class DriverWorldView extends View {
+              private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Handler handler = new Handler();
+              private final Random random = new Random();
+
+              // العالم الكبير (خريطة أوسع من الشاشة)
+              private final float worldW = 2400f;
+              private final float worldH = 2400f;
+
+              // حالة اللاعب (داخل سيارة أو يمشي على رجليه)
+              private boolean inCar = true;
+              private float playerX = 1200f, playerY = 1200f;
+              private int wantedStars = 0;
+              private int cash = 0;
+              private int health = 100;
+              private int tick = 0;
+              private boolean busted = false;
+
+              private Car playerCar;
+              private final ArrayList<Car> cars = new ArrayList<>();
+              private final ArrayList<Person> people = new ArrayList<>();
+              private final ArrayList<RectF> buildings = new ArrayList<>();
+
+              // أزرار التحكم باللمس
+              private float joyBaseX, joyBaseY, joyKnobX, joyKnobY;
+              private boolean joyActive = false;
+              private float moveX = 0f, moveY = 0f;
+              private final RectF actionBtn = new RectF();
+
+              private final Runnable loop = new Runnable() {
+                @Override
+                public void run() {
+                  updateWorld();
+                  invalidate();
+                  if (!busted) {
+                    handler.postDelayed(this, 16);
+                  }
+                }
+              };
+
+              public DriverWorldView(Context context) {
+                super(context);
+                setupCity();
+                handler.post(loop);
+              }
+
+              private void setupCity() {
+                buildings.clear();
+                cars.clear();
+                people.clear();
+
+                // مباني موزعة على مربعات الشوارع
+                int[] colors = {
+                  Color.rgb(95, 105, 118),
+                  Color.rgb(135, 110, 90),
+                  Color.rgb(80, 95, 110),
+                  Color.rgb(120, 120, 125)
+                };
+                int idx = 0;
+                for (float bx = 180f; bx < worldW - 350f; bx += 460f) {
+                  for (float by = 180f; by < worldH - 350f; by += 460f) {
+                    buildings.add(new RectF(bx, by, bx + 260f, by + 260f));
+                    idx++;
+                  }
+                }
+
+                // سيارة اللاعب الرئيسية
+                playerCar = new Car(1120f, 1120f, 0f, Color.rgb(230, 55, 55), false);
+                cars.add(playerCar);
+
+                // سيارات مدنية وشرطة بالشوارع
+                int[] carColors = {
+                  Color.rgb(40, 150, 230),
+                  Color.rgb(240, 190, 40),
+                  Color.rgb(60, 195, 110),
+                  Color.rgb(235, 235, 240)
+                };
+                for (int i = 0; i < 8; i++) {
+                  float cx = 100f + random.nextInt(5) * 460f;
+                  float cy = 200f + random.nextFloat() * (worldH - 400f);
+                  cars.add(new Car(cx, cy, 90f, carColors[i % carColors.length], false));
+                }
+                for (int i = 0; i < 3; i++) {
+                  cars.add(new Car(560f + i * 460f, 560f, 0f, Color.rgb(30, 40, 60), true));
+                }
+
+                // أشخاص يمشون على الأرصفة
+                int[] shirtColors = {
+                  Color.rgb(255, 140, 0),
+                  Color.rgb(180, 90, 230),
+                  Color.rgb(70, 210, 210),
+                  Color.rgb(255, 105, 150),
+                  Color.rgb(250, 240, 130)
+                };
+                for (int i = 0; i < 28; i++) {
+                  float px = 140f + random.nextFloat() * (worldW - 280f);
+                  float py = 140f + random.nextFloat() * (worldH - 280f);
+                  float vx = (random.nextBoolean() ? 1 : -1) * (1.2f + random.nextFloat());
+                  float vy = (random.nextBoolean() ? 1 : -1) * (1.2f + random.nextFloat());
+                  people.add(new Person(px, py, vx, vy, shirtColors[i % shirtColors.length]));
+                }
+              }
+
+              private boolean hitsBuilding(float x, float y, float pad) {
+                for (RectF b : buildings) {
+                  if (x + pad > b.left && x - pad < b.right && y + pad > b.top && y - pad < b.bottom) {
+                    return true;
+                  }
+                }
+                return false;
+              }
+
+              private void updateWorld() {
+                tick++;
+
+                // تحريك اللاعب (سواقة أو مشي)
+                if (inCar && playerCar != null) {
+                  if (Math.hypot(moveX, moveY) > 0.15f) {
+                    float targetAngle = (float) Math.toDegrees(Math.atan2(moveY, moveX));
+                    playerCar.angle = targetAngle;
+                    playerCar.speed = Math.min(11f, playerCar.speed + 0.45f);
+                  } else {
+                    playerCar.speed *= 0.92f;
+                  }
+
+                  float nx = playerCar.x + (float) Math.cos(Math.toRadians(playerCar.angle)) * playerCar.speed;
+                  float ny = playerCar.y + (float) Math.sin(Math.toRadians(playerCar.angle)) * playerCar.speed;
+
+                  if (nx > 50f && nx < worldW - 50f && !hitsBuilding(nx, playerCar.y, 34f)) {
+                    playerCar.x = nx;
+                  } else {
+                    playerCar.speed *= -0.3f;
+                  }
+                  if (ny > 50f && ny < worldH - 50f && !hitsBuilding(playerCar.x, ny, 34f)) {
+                    playerCar.y = ny;
+                  } else {
+                    playerCar.speed *= -0.3f;
+                  }
+
+                  playerX = playerCar.x;
+                  playerY = playerCar.y;
+                } else {
+                  float nx = playerX + moveX * 5.2f;
+                  float ny = playerY + moveY * 5.2f;
+                  if (nx > 40f && nx < worldW - 40f && !hitsBuilding(nx, playerY, 18f)) playerX = nx;
+                  if (ny > 40f && ny < worldH - 40f && !hitsBuilding(playerX, ny, 18f)) playerY = ny;
+                }
+
+                // تحريك المشاة (الأشخاص)
+                for (Person p : people) {
+                  float nx = p.x + p.vx;
+                  float ny = p.y + p.vy;
+                  if (nx < 60f || nx > worldW - 60f || hitsBuilding(nx, p.y, 14f)) p.vx = -p.vx;
+                  else p.x = nx;
+                  if (ny < 60f || ny > worldH - 60f || hitsBuilding(p.x, ny, 14f)) p.vy = -p.vy;
+                  else p.y = ny;
+
+                  // إذا اقتربت السيارة بسرعة، الشخص يركض بعيداً
+                  float d = (float) Math.hypot(p.x - playerX, p.y - playerY);
+                  if (d < 110f && d > 1f) {
+                    p.x += ((p.x - playerX) / d) * 3.2f;
+                    p.y += ((p.y - playerY) / d) * 3.2f;
+                    if (inCar && playerCar != null && playerCar.speed > 6.5f && d < 42f) {
+                      wantedStars = Math.min(5, wantedStars + 1);
+                      cash += 25;
+                    }
+                  }
+                }
+
+                // تحريك السيارات الأخرى والشرطة
+                for (Car c : cars) {
+                  if (c == playerCar && inCar) continue;
+
+                  if (c.isPolice && wantedStars > 0) {
+                    float dx = playerX - c.x;
+                    float dy = playerY - c.y;
+                    float dist = (float) Math.hypot(dx, dy);
+                    c.angle = (float) Math.toDegrees(Math.atan2(dy, dx));
+                    float pSpeed = 5.5f + wantedStars * 0.8f;
+                    float nx = c.x + (float) Math.cos(Math.toRadians(c.angle)) * pSpeed;
+                    float ny = c.y + (float) Math.sin(Math.toRadians(c.angle)) * pSpeed;
+                    if (!hitsBuilding(nx, c.y, 32f)) c.x = nx;
+                    if (!hitsBuilding(c.x, ny, 32f)) c.y = ny;
+
+                    if (dist < 52f && tick % 15 == 0) {
+                      health -= 8;
+                      if (health <= 0) {
+                        health = 0;
+                        busted = true;
+                      }
+                    }
+                  } else {
+                    // حركة مرور عادية
+                    float nx = c.x + (float) Math.cos(Math.toRadians(c.angle)) * 3.0f;
+                    float ny = c.y + (float) Math.sin(Math.toRadians(c.angle)) * 3.0f;
+                    if (nx < 80f || nx > worldW - 80f || ny < 80f || ny > worldH - 80f || hitsBuilding(nx, ny, 34f)) {
+                      c.angle = (c.angle + 90f) % 360f;
+                    } else {
+                      c.x = nx;
+                      c.y = ny;
+                    }
+                  }
+                }
+
+                if (inCar && playerCar != null && playerCar.speed > 9.5f && tick % 120 == 0) {
+                  wantedStars = Math.min(5, Math.max(1, wantedStars));
+                  cash += 10;
+                }
+              }
+
+              private void toggleCarEntry() {
+                if (inCar) {
+                  inCar = false;
+                  if (playerCar != null) {
+                    playerCar.speed = 0f;
+                    playerX = playerCar.x + 48f;
+                    playerY = playerCar.y;
+                  }
+                } else {
+                  Car nearest = null;
+                  float bestDist = 95f;
+                  for (Car c : cars) {
+                    float d = (float) Math.hypot(c.x - playerX, c.y - playerY);
+                    if (d < bestDist) {
+                      bestDist = d;
+                      nearest = c;
+                    }
+                  }
+                  if (nearest != null) {
+                    playerCar = nearest;
+                    inCar = true;
+                    if (nearest.isPolice) {
+                      wantedStars = Math.min(5, wantedStars + 2);
+                    }
+                  }
+                }
+              }
+
+              private void drawCar(Canvas canvas, Car c) {
+                canvas.save();
+                canvas.translate(c.x, c.y);
+                canvas.rotate(c.angle);
+
+                // ظل السيارة
+                paint.setColor(Color.argb(90, 0, 0, 0));
+                canvas.drawRoundRect(-36f, -20f, 38f, 22f, 10f, 10f, paint);
+
+                // هيكل السيارة
+                paint.setColor(c.bodyColor);
+                canvas.drawRoundRect(-34f, -18f, 34f, 18f, 9f, 9f, paint);
+
+                // الزجاج الأمامي والخلفي
+                paint.setColor(Color.rgb(170, 220, 245));
+                canvas.drawRect(8f, -13f, 20f, 13f, paint);
+                canvas.drawRect(-22f, -13f, -13f, 13f, paint);
+
+                // أضواء الشرطة الوامضة
+                if (c.isPolice) {
+                  paint.setColor((tick / 6) % 2 == 0 ? Color.RED : Color.BLUE);
+                  canvas.drawRect(-4f, -12f, 4f, 0f, paint);
+                  paint.setColor((tick / 6) % 2 == 0 ? Color.BLUE : Color.RED);
+                  canvas.drawRect(-4f, 0f, 4f, 12f, paint);
+                }
+
+                canvas.restore();
+              }
+
+              @Override
+              protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                int w = getWidth();
+                int h = getHeight();
+
+                // خلفية الإسفلت
+                canvas.drawColor(Color.rgb(52, 56, 62));
+
+                float camX = playerX - w / 2f;
+                float camY = playerY - h / 2f;
+
+                canvas.save();
+                canvas.translate(-camX, -camY);
+
+                // خطوط الشوارع
+                paint.setColor(Color.rgb(220, 220, 200));
+                paint.setStrokeWidth(4f);
+                for (float x = 100f; x < worldW; x += 460f) {
+                  for (float y = 60f; y < worldH; y += 80f) {
+                    canvas.drawLine(x, y, x, y + 35f, paint);
+                  }
+                }
+
+                // الأرصفة والمباني
+                for (RectF b : buildings) {
+                  paint.setColor(Color.rgb(150, 155, 160));
+                  canvas.drawRect(b.left - 24f, b.top - 24f, b.right + 24f, b.bottom + 24f, paint);
+
+                  paint.setColor(Color.rgb(88, 98, 112));
+                  canvas.drawRect(b, paint);
+
+                  paint.setColor(Color.rgb(65, 72, 82));
+                  canvas.drawRect(b.left + 18f, b.top + 18f, b.right - 18f, b.bottom - 18f, paint);
+                }
+
+                // رسم الأشخاص (المشاة)
+                for (Person p : people) {
+                  paint.setColor(p.color);
+                  canvas.drawCircle(p.x, p.y, 12f, paint);
+                  paint.setColor(Color.rgb(245, 205, 175));
+                  canvas.drawCircle(p.x, p.y, 6f, paint);
+                }
+
+                // رسم السيارات
+                for (Car c : cars) {
+                  drawCar(canvas, c);
+                }
+
+                // رسم اللاعب إذا نزل من السيارة يمشي على رجليه
+                if (!inCar) {
+                  paint.setColor(Color.YELLOW);
+                  canvas.drawCircle(playerX, playerY, 14f, paint);
+                  paint.setColor(Color.BLACK);
+                  canvas.drawCircle(playerX, playerY, 6f, paint);
+                }
+
+                canvas.restore();
+
+                // واجهة المعلومات العلوية
+                paint.setColor(Color.argb(170, 15, 20, 25));
+                canvas.drawRect(0, 0, w, 115f, paint);
+
+                paint.setColor(Color.WHITE);
+                paint.setTextSize(36f);
+                canvas.drawText("الصحة: " + health + "%   المال: $" + cash, 28f, 48f, paint);
+
+                String stars = "";
+                for (int i = 0; i < wantedStars; i++) stars += "★";
+                if (stars.isEmpty()) stars = "آمن";
+                paint.setColor(wantedStars > 0 ? Color.rgb(255, 210, 50) : Color.rgb(110, 235, 140));
+                canvas.drawText("الشرطة: " + stars, 28f, 94f, paint);
+
+                // زر ركوب / نزول من السيارة
+                actionBtn.set(w - 260f, h - 220f, w - 35f, h - 95f);
+                paint.setColor(inCar ? Color.rgb(225, 120, 30) : Color.rgb(40, 175, 95));
+                canvas.drawRoundRect(actionBtn, 24f, 24f, paint);
+                paint.setColor(Color.WHITE);
+                paint.setTextSize(34f);
+                canvas.drawText(inCar ? "نزول" : "ركوب سيارة", actionBtn.left + 32f, actionBtn.centerY() + 12f, paint);
+
+                // دائرة عصا التحكم (Joystick)
+                if (!joyActive) {
+                  joyBaseX = 165f;
+                  joyBaseY = h - 165f;
+                  joyKnobX = joyBaseX;
+                  joyKnobY = joyBaseY;
+                }
+                paint.setColor(Color.argb(95, 255, 255, 255));
+                canvas.drawCircle(joyBaseX, joyBaseY, 95f, paint);
+                paint.setColor(Color.argb(190, 255, 255, 255));
+                canvas.drawCircle(joyKnobX, joyKnobY, 42f, paint);
+
+                if (busted) {
+                  paint.setColor(Color.argb(190, 0, 0, 0));
+                  canvas.drawRect(0, 0, w, h, paint);
+                  paint.setColor(Color.rgb(255, 75, 75));
+                  paint.setTextSize(68f);
+                  canvas.drawText("تم القبض عليك!", 95f, h / 2f - 20f, paint);
+                  paint.setColor(Color.WHITE);
+                  paint.setTextSize(38f);
+                  canvas.drawText("اضغط للبدء من جديد", 120f, h / 2f + 55f, paint);
+                }
+              }
+
+              @Override
+              public boolean onTouchEvent(MotionEvent event) {
+                if (busted) {
+                  if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                    health = 100;
+                    wantedStars = 0;
+                    cash = 0;
+                    inCar = true;
+                    busted = false;
+                    setupCity();
+                    handler.removeCallbacks(loop);
+                    handler.post(loop);
+                  }
+                  return true;
+                }
+
+                float x = event.getX();
+                float y = event.getY();
+
+                if (event.getAction() == MotionEvent.ACTION_DOWN && actionBtn.contains(x, y)) {
+                  toggleCarEntry();
+                  return true;
+                }
+
+                switch (event.getAction()) {
+                  case MotionEvent.ACTION_DOWN:
+                    if (x < getWidth() * 0.65f) {
+                      joyActive = true;
+                      joyBaseX = x;
+                      joyBaseY = y;
+                      joyKnobX = x;
+                      joyKnobY = y;
+                    }
+                    break;
+                  case MotionEvent.ACTION_MOVE:
+                    if (joyActive) {
+                      float dx = x - joyBaseX;
+                      float dy = y - joyBaseY;
+                      float dist = (float) Math.hypot(dx, dy);
+                      float maxR = 95f;
+                      if (dist > maxR) {
+                        dx = (dx / dist) * maxR;
+                        dy = (dy / dist) * maxR;
+                      }
+                      joyKnobX = joyBaseX + dx;
+                      joyKnobY = joyBaseY + dy;
+                      moveX = dx / maxR;
+                      moveY = dy / maxR;
+                    }
+                    break;
+                  case MotionEvent.ACTION_UP:
+                  case MotionEvent.ACTION_CANCEL:
+                    joyActive = false;
+                    moveX = 0f;
+                    moveY = 0f;
+                    break;
+                }
+                return true;
+              }
+            }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          gradle -p street_driver assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreetDriver-APK
+          path: street_driver/**/build/outputs/apk/debug/*.apk
