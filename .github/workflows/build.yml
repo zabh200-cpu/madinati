@@ -1,307 +1,106 @@
-extends Node3D
+name: Build Madinati APK
 
-@export_group("Player Settings")
-@export var player_path: NodePath = ^"Player"
-@export var move_speed: float = 7.0
-@export var jump_velocity: float = 4.5
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "نوع البناء (debug أو release)"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+  push:
+    branches:
+      - main
 
-@export_group("Elixir Settings")
-@export var max_elixir: int = 100
-@export var starting_elixir: int = 60
-@export var elixir_regen_rate: float = 8.0
+permissions:
+  contents: read
 
-@export_group("Unit Type 1 - Fast")
-@export var units_parent_path: NodePath = ^"Units"
-@export var unit_cost: int = 20
-@export var unit_max_hp: int = 60
-@export var unit_speed: float = 4.5
-@export var attack_damage: int = 20
-@export var attack_range: float = 2.2
-@export var attack_cooldown: float = 1.0
+jobs:
+  build:
+    runs-on: ubuntu-latest
 
-@export_group("Unit Type 2 - Heavy")
-@export var heavy_unit_cost: int = 40
-@export var heavy_unit_max_hp: int = 160
-@export var heavy_unit_speed: float = 2.6
-@export var heavy_attack_damage: int = 45
-@export var heavy_attack_range: float = 2.5
-@export var heavy_attack_cooldown: float = 1.4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-@export_group("Building Defense")
-@export var buildings_parent_path: NodePath = ^"Buildings"
-@export var building_hp_per_level: int = 100
-@export var building_attack_range: float = 7.0
-@export var building_damage: int = 10
-@export var building_cooldown: float = 1.5
+      - name: Verify project zip exists
+        run: |
+          if [ ! -f "madinati_android_project.zip" ]; then
+            echo "Error: madinati_android_project.zip not found in repository root."
+            exit 1
+          fi
 
-@export_group("UI & Levels")
-@export var stats_label_path: NodePath = ^"CanvasLayer/StatsLabel"
-@export var level_time_limit: float = 90.0
-@export var level_scenes: Array[String] = []
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: "gradle"
 
-var gravity: float = ProjectSettings.get_setting("physics/3d/default_gravity")
-var player: CharacterBody3D
-var units_parent: Node3D
-var buildings_parent: Node3D
-var stats_label: Label
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: 35
+          build-tools: "35.0.0"
+          packages: |
+            platform-tools
+            platforms;android-35
+            platforms;android-34
+            build-tools;35.0.0
+            build-tools;34.0.0
 
-var elixir: float = 0.0
-var current_level: int = 1
-var time_left: float = 0.0
-var level_finished: bool = false
-var level_failed: bool = false
-var spawn_lock: bool = false
+      - name: Extract project cleanly
+        run: |
+          rm -rf project
+          mkdir -p project
+          unzip -q madinati_android_project.zip -d project
 
-# unit -> { "hp": int, "speed": float, "dmg": int, "range": float, "cooldown": float, "target": Node3D, "timer": float }
-var units_data: Dictionary = {}
-# building -> { "hp": int, "timer": float }
-var buildings_data: Dictionary = {}
-var unit_template: Node3D = null
+          # إذا كان داخل الأرشيف مجلد واحد فقط يحوي gradlew أو settings.gradle، ننقله للداخل مباشرة
+          SUBDIR_COUNT=$(find project -mindepth 1 -maxdepth 1 -type d | wc -l)
+          FILE_COUNT=$(find project -mindepth 1 -maxdepth 1 -type f | wc -l)
+          if [ "$SUBDIR_COUNT" -eq 1 ] && [ "$FILE_COUNT" -eq 0 ]; then
+            INNER_DIR=$(find project -mindepth 1 -maxdepth 1 -type d)
+            if [ -f "$INNER_DIR/gradlew" ] || [ -f "$INNER_DIR/settings.gradle" ] || [ -f "$INNER_DIR/settings.gradle.kts" ]; then
+              mv "$INNER_DIR"/* "$INNER_DIR"/.[!.]* project/ 2>/dev/null || true
+              rmdir "$INNER_DIR" 2>/dev/null || true
+            fi
+          fi
 
-func _ready() -> void:
-	player = get_node_or_null(player_path)
-	units_parent = get_node_or_null(units_parent_path)
-	buildings_parent = get_node_or_null(buildings_parent_path)
-	stats_label = get_node_or_null(stats_label_path)
+          echo "Project structure:"
+          ls -la project
 
-	if units_parent and units_parent.get_child_count() > 0:
-		unit_template = units_parent.get_child(0)
-		unit_template.visible = false
-		unit_template.set_physics_process(false)
+      - name: Build APK
+        run: |
+          GRADLE_DIR="project"
+          if [ ! -f "$GRADLE_DIR/gradlew" ] && [ -f "project/app/gradlew" ]; then
+            GRADLE_DIR="project/app"
+          fi
 
-	setup_level(current_level)
+          BUILD_VARIANT="${{ inputs.build_type || 'debug' }}"
+          if [ "$BUILD_VARIANT" = "release" ]; then
+            TASK="assembleRelease"
+          else
+            TASK="assembleDebug"
+          fi
 
-func setup_level(lvl: int) -> void:
-	level_finished = false
-	level_failed = false
-	time_left = level_time_limit
-	elixir = starting_elixir
-	units_data.clear()
-	buildings_data.clear()
+          if [ -f "$GRADLE_DIR/gradlew" ]; then
+            chmod +x "$GRADLE_DIR/gradlew"
+            (cd "$GRADLE_DIR" && ./gradlew "$TASK" --no-daemon --stacktrace)
+          else
+            gradle -p "$GRADLE_DIR" "$TASK" --no-daemon --stacktrace
+          fi
 
-	if units_parent:
-		for child in units_parent.get_children():
-			if child != unit_template:
-				child.queue_free()
+      - name: Locate built APKs
+        run: |
+          echo "Generated APKs:"
+          find project -type f -path "*/build/outputs/apk/*/*.apk" -print
 
-	if buildings_parent:
-		for b in buildings_parent.get_children():
-			if b is Node3D:
-				b.visible = true
-				buildings_data[b] = {
-					"hp": building_hp_per_level * lvl,
-					"timer": 0.0
-				}
-
-func _physics_process(delta: float) -> void:
-	if level_failed:
-		_update_ui()
-		if Input.is_key_pressed(KEY_R):
-			setup_level(current_level)
-		return
-
-	if level_finished:
-		return
-
-	time_left = max(0.0, time_left - delta)
-	_handle_elixir(delta)
-	_handle_player(delta)
-	_handle_spawn_input()
-	_handle_units(delta)
-	_handle_buildings_defense(delta)
-	_update_ui()
-	_check_level_state()
-
-func _handle_elixir(delta: float) -> void:
-	if elixir < max_elixir:
-		elixir = min(max_elixir, elixir + elixir_regen_rate * delta)
-
-func _handle_player(delta: float) -> void:
-	if player == null:
-		return
-
-	if not player.is_on_floor():
-		player.velocity.y -= gravity * delta
-
-	if Input.is_action_just_pressed("ui_accept") and player.is_on_floor():
-		player.velocity.y = jump_velocity
-
-	var input_dir := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
-	var direction := (player.transform.basis * Vector3(input_dir.x, 0.0, input_dir.y)).normalized()
-
-	if direction != Vector3.ZERO:
-		player.velocity.x = direction.x * move_speed
-		player.velocity.z = direction.z * move_speed
-	else:
-		player.velocity.x = move_toward(player.velocity.x, 0.0, move_speed)
-		player.velocity.z = move_toward(player.velocity.z, 0.0, move_speed)
-
-	player.move_and_slide()
-
-func _handle_spawn_input() -> void:
-	if Input.is_key_pressed(KEY_2):
-		spawn_unit("heavy")
-	elif Input.is_key_pressed(KEY_1) or Input.is_action_just_pressed("ui_focus_next") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
-		spawn_unit("fast")
-
-func spawn_unit(kind: String) -> void:
-	if spawn_lock or unit_template == null or units_parent == null or player == null:
-		return
-
-	var is_heavy := (kind == "heavy")
-	var cost := heavy_unit_cost if is_heavy else unit_cost
-
-	if int(elixir) < cost:
-		return
-
-	elixir -= cost
-	var u: Node3D = unit_template.duplicate()
-	u.visible = true
-	units_parent.add_child(u)
-	u.global_position = player.global_position + (-player.transform.basis.z * 2.0)
-
-	if is_heavy:
-		u.scale = Vector3.ONE * 1.35
-		units_data[u] = {
-			"hp": heavy_unit_max_hp,
-			"speed": heavy_unit_speed,
-			"dmg": heavy_attack_damage,
-			"range": heavy_attack_range,
-			"cooldown": heavy_attack_cooldown,
-			"target": null,
-			"timer": 0.0
-		}
-	else:
-		units_data[u] = {
-			"hp": unit_max_hp,
-			"speed": unit_speed,
-			"dmg": attack_damage,
-			"range": attack_range,
-			"cooldown": attack_cooldown,
-			"target": null,
-			"timer": 0.0
-		}
-
-	spawn_lock = true
-	await get_tree().create_timer(0.3).timeout
-	spawn_lock = false
-
-func _handle_units(delta: float) -> void:
-	for u in units_data.keys():
-		if not is_instance_valid(u):
-			units_data.erase(u)
-			continue
-
-		var info: Dictionary = units_data[u]
-		var target: Node3D = info["target"]
-
-		if target == null or not is_instance_valid(target) or not buildings_data.has(target):
-			target = _find_nearest_node(u.global_position, buildings_data.keys())
-			info["target"] = target
-			info["timer"] = 0.0
-
-		if target == null:
-			continue
-
-		var dist := u.global_position.distance_to(target.global_position)
-		if dist > info["range"]:
-			var dir := (target.global_position - u.global_position)
-			dir.y = 0.0
-			dir = dir.normalized()
-
-			if u is CharacterBody3D:
-				if not u.is_on_floor():
-					u.velocity.y -= gravity * delta
-				u.velocity.x = dir.x * info["speed"]
-				u.velocity.z = dir.z * info["speed"]
-				u.move_and_slide()
-			else:
-				u.global_position += dir * info["speed"] * delta
-
-			var look_pos := Vector3(target.global_position.x, u.global_position.y, target.global_position.z)
-			if u.global_position.distance_to(look_pos) > 0.01:
-				u.look_at(look_pos)
-		else:
-			if u is CharacterBody3D:
-				u.velocity.x = 0.0
-				u.velocity.z = 0.0
-				u.move_and_slide()
-
-			info["timer"] += delta
-			if info["timer"] >= info["cooldown"]:
-				info["timer"] = 0.0
-				_damage_building(target, info["dmg"])
-
-func _handle_buildings_defense(delta: float) -> void:
-	for b in buildings_data.keys():
-		if not is_instance_valid(b):
-			buildings_data.erase(b)
-			continue
-
-		var b_info: Dictionary = buildings_data[b]
-		var nearest_unit := _find_nearest_node(b.global_position, units_data.keys())
-
-		if nearest_unit != null:
-			var dist := b.global_position.distance_to(nearest_unit.global_position)
-			if dist <= building_attack_range:
-				b_info["timer"] += delta
-				if b_info["timer"] >= building_cooldown:
-					b_info["timer"] = 0.0
-					_damage_unit(nearest_unit, building_damage)
-		else:
-			b_info["timer"] = 0.0
-
-func _find_nearest_node(from_pos: Vector3, nodes_list: Array) -> Node3D:
-	var best: Node3D = null
-	var best_dist := INF
-	for n in nodes_list:
-		if is_instance_valid(n):
-			var d := from_pos.distance_to(n.global_position)
-			if d < best_dist:
-				best_dist = d
-				best = n
-	return best
-
-func _damage_unit(u: Node3D, dmg: int) -> void:
-	if not units_data.has(u):
-		return
-	units_data[u]["hp"] -= dmg
-	if units_data[u]["hp"] <= 0:
-		units_data.erase(u)
-		u.queue_free()
-
-func _damage_building(b: Node3D, dmg: int) -> void:
-	if not buildings_data.has(b):
-		return
-	buildings_data[b]["hp"] -= dmg
-	if buildings_data[b]["hp"] <= 0:
-		buildings_data.erase(b)
-		b.visible = false
-		b.queue_free()
-
-func _update_ui() -> void:
-	if not stats_label:
-		return
-
-	if level_failed:
-		stats_label.text = "انتهى الوقت! خسرت المرحلة %d — اضغط R لإعادة المحاولة" % current_level
-		return
-
-	stats_label.text = "المرحلة: %d | الوقت: %.0fs | الإكسير: %d/%d | المباني: %d | [1] سريع (%d) [2] ثقيل (%d)" % [
-		current_level, time_left, int(elixir), max_elixir, buildings_data.size(), unit_cost, heavy_unit_cost
-	]
-
-func _check_level_state() -> void:
-	if buildings_data.is_empty():
-		level_finished = true
-		var idx := current_level - 1
-		if idx < level_scenes.size() and level_scenes[idx] != "":
-			get_tree().change_scene_to_file(level_scenes[idx])
-		else:
-			current_level += 1
-			await get_tree().create_timer(1.5).timeout
-			setup_level(current_level)
-		return
-
-	if time_left <= 0.0:
-		level_failed = true
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Madinati-APK-${{ inputs.build_type || 'debug' }}
+          path: project/**/build/outputs/apk/*/*.apk
+          if-no-files-found: error
