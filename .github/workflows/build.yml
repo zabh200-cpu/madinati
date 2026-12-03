@@ -8,11 +8,10 @@ extends Node3D
 @export_group("Elixir Settings")
 @export var max_elixir: int = 100
 @export var starting_elixir: int = 60
-@export var elixir_regen_rate: float = 8.0 # كم إكسير يزيد بالثانية
+@export var elixir_regen_rate: float = 8.0
 
-@export_group("Units & Combat")
+@export_group("Unit Type 1 - Fast")
 @export var units_parent_path: NodePath = ^"Units"
-@export var buildings_parent_path: NodePath = ^"Buildings"
 @export var unit_cost: int = 20
 @export var unit_max_hp: int = 60
 @export var unit_speed: float = 4.5
@@ -20,7 +19,16 @@ extends Node3D
 @export var attack_range: float = 2.2
 @export var attack_cooldown: float = 1.0
 
+@export_group("Unit Type 2 - Heavy")
+@export var heavy_unit_cost: int = 40
+@export var heavy_unit_max_hp: int = 160
+@export var heavy_unit_speed: float = 2.6
+@export var heavy_attack_damage: int = 45
+@export var heavy_attack_range: float = 2.5
+@export var heavy_attack_cooldown: float = 1.4
+
 @export_group("Building Defense")
+@export var buildings_parent_path: NodePath = ^"Buildings"
 @export var building_hp_per_level: int = 100
 @export var building_attack_range: float = 7.0
 @export var building_damage: int = 10
@@ -28,6 +36,7 @@ extends Node3D
 
 @export_group("UI & Levels")
 @export var stats_label_path: NodePath = ^"CanvasLayer/StatsLabel"
+@export var level_time_limit: float = 90.0
 @export var level_scenes: Array[String] = []
 
 var gravity: float = ProjectSettings.get_setting("physics/3d/default_gravity")
@@ -38,12 +47,15 @@ var stats_label: Label
 
 var elixir: float = 0.0
 var current_level: int = 1
+var time_left: float = 0.0
 var level_finished: bool = false
+var level_failed: bool = false
 var spawn_lock: bool = false
 
-# قواميس البيانات المحدثة
-var units_data: Dictionary = {}      # unit -> { "hp": int, "target": Node3D, "timer": float }
-var buildings_data: Dictionary = {}  # building -> { "hp": int, "timer": float }
+# unit -> { "hp": int, "speed": float, "dmg": int, "range": float, "cooldown": float, "target": Node3D, "timer": float }
+var units_data: Dictionary = {}
+# building -> { "hp": int, "timer": float }
+var buildings_data: Dictionary = {}
 var unit_template: Node3D = null
 
 func _ready() -> void:
@@ -61,6 +73,8 @@ func _ready() -> void:
 
 func setup_level(lvl: int) -> void:
 	level_finished = false
+	level_failed = false
+	time_left = level_time_limit
 	elixir = starting_elixir
 	units_data.clear()
 	buildings_data.clear()
@@ -74,22 +88,29 @@ func setup_level(lvl: int) -> void:
 		for b in buildings_parent.get_children():
 			if b is Node3D:
 				b.visible = true
-				buildings_data[b] = { 
+				buildings_data[b] = {
 					"hp": building_hp_per_level * lvl,
 					"timer": 0.0
 				}
 
 func _physics_process(delta: float) -> void:
+	if level_failed:
+		_update_ui()
+		if Input.is_key_pressed(KEY_R):
+			setup_level(current_level)
+		return
+
 	if level_finished:
 		return
 
+	time_left = max(0.0, time_left - delta)
 	_handle_elixir(delta)
 	_handle_player(delta)
 	_handle_spawn_input()
 	_handle_units(delta)
 	_handle_buildings_defense(delta)
 	_update_ui()
-	_check_level_clear()
+	_check_level_state()
 
 func _handle_elixir(delta: float) -> void:
 	if elixir < max_elixir:
@@ -118,20 +139,48 @@ func _handle_player(delta: float) -> void:
 	player.move_and_slide()
 
 func _handle_spawn_input() -> void:
-	if Input.is_action_just_pressed("ui_focus_next") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
-		spawn_unit()
+	if Input.is_key_pressed(KEY_2):
+		spawn_unit("heavy")
+	elif Input.is_key_pressed(KEY_1) or Input.is_action_just_pressed("ui_focus_next") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		spawn_unit("fast")
 
-func spawn_unit() -> void:
-	if spawn_lock or int(elixir) < unit_cost or unit_template == null or units_parent == null or player == null:
+func spawn_unit(kind: String) -> void:
+	if spawn_lock or unit_template == null or units_parent == null or player == null:
 		return
 
-	elixir -= unit_cost
+	var is_heavy := (kind == "heavy")
+	var cost := heavy_unit_cost if is_heavy else unit_cost
+
+	if int(elixir) < cost:
+		return
+
+	elixir -= cost
 	var u: Node3D = unit_template.duplicate()
 	u.visible = true
 	units_parent.add_child(u)
 	u.global_position = player.global_position + (-player.transform.basis.z * 2.0)
 
-	units_data[u] = { "hp": unit_max_hp, "target": null, "timer": 0.0 }
+	if is_heavy:
+		u.scale = Vector3.ONE * 1.35
+		units_data[u] = {
+			"hp": heavy_unit_max_hp,
+			"speed": heavy_unit_speed,
+			"dmg": heavy_attack_damage,
+			"range": heavy_attack_range,
+			"cooldown": heavy_attack_cooldown,
+			"target": null,
+			"timer": 0.0
+		}
+	else:
+		units_data[u] = {
+			"hp": unit_max_hp,
+			"speed": unit_speed,
+			"dmg": attack_damage,
+			"range": attack_range,
+			"cooldown": attack_cooldown,
+			"target": null,
+			"timer": 0.0
+		}
 
 	spawn_lock = true
 	await get_tree().create_timer(0.3).timeout
@@ -149,24 +198,25 @@ func _handle_units(delta: float) -> void:
 		if target == null or not is_instance_valid(target) or not buildings_data.has(target):
 			target = _find_nearest_node(u.global_position, buildings_data.keys())
 			info["target"] = target
+			info["timer"] = 0.0
 
 		if target == null:
 			continue
 
 		var dist := u.global_position.distance_to(target.global_position)
-		if dist > attack_range:
+		if dist > info["range"]:
 			var dir := (target.global_position - u.global_position)
 			dir.y = 0.0
 			dir = dir.normalized()
-			
+
 			if u is CharacterBody3D:
 				if not u.is_on_floor():
 					u.velocity.y -= gravity * delta
-				u.velocity.x = dir.x * unit_speed
-				u.velocity.z = dir.z * unit_speed
+				u.velocity.x = dir.x * info["speed"]
+				u.velocity.z = dir.z * info["speed"]
 				u.move_and_slide()
 			else:
-				u.global_position += dir * unit_speed * delta
+				u.global_position += dir * info["speed"] * delta
 
 			var look_pos := Vector3(target.global_position.x, u.global_position.y, target.global_position.z)
 			if u.global_position.distance_to(look_pos) > 0.01:
@@ -178,9 +228,9 @@ func _handle_units(delta: float) -> void:
 				u.move_and_slide()
 
 			info["timer"] += delta
-			if info["timer"] >= attack_cooldown:
+			if info["timer"] >= info["cooldown"]:
 				info["timer"] = 0.0
-				_damage_building(target, attack_damage)
+				_damage_building(target, info["dmg"])
 
 func _handle_buildings_defense(delta: float) -> void:
 	for b in buildings_data.keys():
@@ -190,7 +240,7 @@ func _handle_buildings_defense(delta: float) -> void:
 
 		var b_info: Dictionary = buildings_data[b]
 		var nearest_unit := _find_nearest_node(b.global_position, units_data.keys())
-		
+
 		if nearest_unit != null:
 			var dist := b.global_position.distance_to(nearest_unit.global_position)
 			if dist <= building_attack_range:
@@ -198,6 +248,8 @@ func _handle_buildings_defense(delta: float) -> void:
 				if b_info["timer"] >= building_cooldown:
 					b_info["timer"] = 0.0
 					_damage_unit(nearest_unit, building_damage)
+		else:
+			b_info["timer"] = 0.0
 
 func _find_nearest_node(from_pos: Vector3, nodes_list: Array) -> Node3D:
 	var best: Node3D = null
@@ -228,12 +280,18 @@ func _damage_building(b: Node3D, dmg: int) -> void:
 		b.queue_free()
 
 func _update_ui() -> void:
-	if stats_label:
-		stats_label.text = "المرحلة: %d | الإكسير: %d / %d | المباني المتبقية: %d" % [
-			current_level, int(elixir), max_elixir, buildings_data.size()
-		]
+	if not stats_label:
+		return
 
-func _check_level_clear() -> void:
+	if level_failed:
+		stats_label.text = "انتهى الوقت! خسرت المرحلة %d — اضغط R لإعادة المحاولة" % current_level
+		return
+
+	stats_label.text = "المرحلة: %d | الوقت: %.0fs | الإكسير: %d/%d | المباني: %d | [1] سريع (%d) [2] ثقيل (%d)" % [
+		current_level, time_left, int(elixir), max_elixir, buildings_data.size(), unit_cost, heavy_unit_cost
+	]
+
+func _check_level_state() -> void:
 	if buildings_data.is_empty():
 		level_finished = true
 		var idx := current_level - 1
@@ -243,3 +301,7 @@ func _check_level_clear() -> void:
 			current_level += 1
 			await get_tree().create_timer(1.5).timeout
 			setup_level(current_level)
+		return
+
+	if time_left <= 0.0:
+		level_failed = true
