@@ -1,4 +1,4 @@
-name: Build Madinati APK
+name: Build Mini Battle Royale APK
 
 on:
   workflow_dispatch:
@@ -46,25 +46,285 @@ jobs:
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Extract game project
+      - name: Create Mini Battle Royale game project
         run: |
-          unzip -q madinati_android_project.zip -d project
-          ls -la project
+          mkdir -p mini_pubg/app/src/main/java/com/example/minipubg
+
+          cat << 'EOF' > mini_pubg/settings.gradle
+          rootProject.name = "MiniBattleRoyale"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > mini_pubg/build.gradle
+          buildscript {
+            repositories {
+              google()
+              mavenCentral()
+            }
+            dependencies {
+              classpath 'com.android.tools.build:gradle:8.5.2'
+            }
+          }
+          allprojects {
+            repositories {
+              google()
+              mavenCentral()
+            }
+          }
+          EOF
+
+          cat << 'EOF' > mini_pubg/gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          EOF
+
+          cat << 'EOF' > mini_pubg/app/build.gradle
+          plugins {
+            id 'com.android.application'
+          }
+          android {
+            namespace 'com.example.minipubg'
+            compileSdk 35
+            defaultConfig {
+              applicationId "com.example.minipubg"
+              minSdk 24
+              targetSdk 35
+              versionCode 1
+              versionName "1.0"
+            }
+            buildTypes {
+              release {
+                minifyEnabled false
+              }
+            }
+          }
+          EOF
+
+          cat << 'EOF' > mini_pubg/app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Mini Royale">
+              <activity
+                android:name=".MainActivity"
+                android:exported="true"
+                android:screenOrientation="portrait">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > mini_pubg/app/src/main/java/com/example/minipubg/MainActivity.java
+          package com.example.minipubg;
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.view.MotionEvent;
+          import android.view.View;
+
+          import java.util.ArrayList;
+          import java.util.Iterator;
+          import java.util.Random;
+
+          public class MainActivity extends Activity {
+
+            @Override
+            protected void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              setContentView(new BattleView(this));
+            }
+
+            static class Bullet {
+              float x, y, vx, vy;
+              Bullet(float x, float y, float vx, float vy) {
+                this.x = x; this.y = y; this.vx = vx; this.vy = vy;
+              }
+            }
+
+            static class Enemy {
+              float x, y, r = 28f;
+              Enemy(float x, float y) { this.x = x; this.y = y; }
+            }
+
+            static class BattleView extends View {
+              private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Handler handler = new Handler();
+              private final Random random = new Random();
+
+              private float playerX = 300f, playerY = 700f, playerR = 32f;
+              private int hp = 100;
+              private int kills = 0;
+              private boolean gameOver = false;
+
+              private final ArrayList<Bullet> bullets = new ArrayList<>();
+              private final ArrayList<Enemy> enemies = new ArrayList<>();
+
+              private final Runnable loop = new Runnable() {
+                @Override
+                public void run() {
+                  updateGame();
+                  invalidate();
+                  if (!gameOver) {
+                    handler.postDelayed(this, 16);
+                  }
+                }
+              };
+
+              public BattleView(Context context) {
+                super(context);
+                handler.post(loop);
+              }
+
+              private void updateGame() {
+                int w = Math.max(getWidth(), 600);
+                int h = Math.max(getHeight(), 1000);
+
+                if (playerY == 700f && getHeight() > 0) {
+                  playerX = w / 2f;
+                  playerY = h * 0.72f;
+                }
+
+                // توليد أعداء بشكل دوري
+                if (enemies.size() < 5 && random.nextInt(35) == 0) {
+                  float ex = 60f + random.nextFloat() * Math.max(100f, w - 120f);
+                  enemies.add(new Enemy(ex, 90f));
+                }
+
+                // تحريك الرصاص
+                Iterator<Bullet> bIt = bullets.iterator();
+                while (bIt.hasNext()) {
+                  Bullet b = bIt.next();
+                  b.x += b.vx;
+                  b.y += b.vy;
+                  if (b.y < 0 || b.x < 0 || b.x > w || b.y > h) {
+                    bIt.remove();
+                  }
+                }
+
+                // تحريك الأعداء وفحص الاصطدام
+                Iterator<Enemy> eIt = enemies.iterator();
+                while (eIt.hasNext()) {
+                  Enemy e = eIt.next();
+                  float dx = playerX - e.x;
+                  float dy = playerY - e.y;
+                  float dist = (float) Math.hypot(dx, dy);
+                  if (dist > 1f) {
+                    e.x += (dx / dist) * 2.4f;
+                    e.y += (dy / dist) * 2.4f;
+                  }
+
+                  boolean hitByBullet = false;
+                  Iterator<Bullet> checkB = bullets.iterator();
+                  while (checkB.hasNext()) {
+                    Bullet b = checkB.next();
+                    if (Math.hypot(b.x - e.x, b.y - e.y) < e.r + 14f) {
+                      checkB.remove();
+                      hitByBullet = true;
+                      kills++;
+                      break;
+                    }
+                  }
+
+                  if (hitByBullet) {
+                    eIt.remove();
+                    continue;
+                  }
+
+                  if (dist < playerR + e.r) {
+                    eIt.remove();
+                    hp -= 25;
+                    if (hp <= 0) {
+                      hp = 0;
+                      gameOver = true;
+                    }
+                  }
+                }
+              }
+
+              @Override
+              protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                canvas.drawColor(Color.rgb(34, 68, 42)); // أرضية ساحة خضراء
+
+                // رسم الزون الدائرية
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(6f);
+                paint.setColor(Color.CYAN);
+                canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, Math.min(getWidth(), getHeight()) * 0.44f, paint);
+                paint.setStyle(Paint.Style.FILL);
+
+                // رسم اللاعب
+                paint.setColor(Color.YELLOW);
+                canvas.drawCircle(playerX, playerY, playerR, paint);
+
+                // رسم الأعداء
+                paint.setColor(Color.RED);
+                for (Enemy e : enemies) {
+                  canvas.drawCircle(e.x, e.y, e.r, paint);
+                }
+
+                // رسم الرصاص
+                paint.setColor(Color.WHITE);
+                for (Bullet b : bullets) {
+                  canvas.drawCircle(b.x, b.y, 9f, paint);
+                }
+
+                // النصوص العلوية
+                paint.setColor(Color.WHITE);
+                paint.setTextSize(42f);
+                canvas.drawText("HP: " + hp + "   Kills: " + kills, 35f, 70f, paint);
+
+                if (gameOver) {
+                  paint.setTextSize(64f);
+                  paint.setColor(Color.rgb(255, 90, 90));
+                  canvas.drawText("GAME OVER", 90f, getHeight() / 2f, paint);
+                  paint.setTextSize(38f);
+                  paint.setColor(Color.WHITE);
+                  canvas.drawText("Tap anywhere to restart", 90f, getHeight() / 2f + 70f, paint);
+                }
+              }
+
+              @Override
+              public boolean onTouchEvent(MotionEvent event) {
+                if (event.getAction() == MotionEvent.ACTION_DOWN || event.getAction() == MotionEvent.ACTION_MOVE) {
+                  if (gameOver) {
+                    if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                      hp = 100;
+                      kills = 0;
+                      gameOver = false;
+                      enemies.clear();
+                      bullets.clear();
+                      handler.removeCallbacks(loop);
+                      handler.post(loop);
+                    }
+                    return true;
+                  }
+
+                  // تحريك اللاعب أفقياً وإطلاق رصاصة نحو الأعلى
+                  playerX = Math.max(playerR, Math.min(getWidth() - playerR, event.getX()));
+                  if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                    bullets.add(new Bullet(playerX, playerY - playerR, 0f, -18f));
+                  }
+                }
+                return true;
+              }
+            }
+          }
+          EOF
 
       - name: Build APK
         run: |
-          if [ -f "project/gradlew" ]; then
-            chmod +x project/gradlew
-            (cd project && ./gradlew assembleDebug --no-daemon)
-          elif [ -f "project/app/gradlew" ]; then
-            chmod +x project/app/gradlew
-            (cd project/app && ./gradlew assembleDebug --no-daemon)
-          else
-            gradle -p project assembleDebug --no-daemon
-          fi
+          gradle -p mini_pubg assembleDebug --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Madinati-APK
-          path: project/**/build/outputs/apk/debug/*.apk
+          name: MiniRoyale-APK
+          path: mini_pubg/**/build/outputs/apk/debug/*.apk
