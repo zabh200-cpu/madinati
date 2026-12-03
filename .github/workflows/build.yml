@@ -1,33 +1,201 @@
+extends Node3D
 
-extends CharacterBody3D
+@export_group("Player Settings")
+@export var player_path: NodePath = ^"Player"
+@export var move_speed: float = 7.0
+@export var jump_velocity: float = 4.5
 
-@export var speed: float = 5.0
-@export var gravity: float = 20.0
+@export_group("Units & Combat")
+@export var units_parent_path: NodePath = ^"Units"
+@export var buildings_parent_path: NodePath = ^"Buildings"
+@export var starting_elixir: int = 100
+@export var unit_cost: int = 20
+@export var unit_speed: float = 4.5
+@export var attack_damage: int = 20
+@export var attack_range: float = 2.2
+@export var attack_cooldown: float = 1.0
 
-@onready var camera = $SpringArm3D/Camera3D
+@export_group("Levels")
+@export var building_hp_per_level: int = 100
+@export var level_scenes: Array[String] = [] # مثال: ["res://level_2.tscn", "res://level_3.tscn"]
 
-func _physics_process(delta):
-    var input_dir = Input.get_vector(
-        "move_left",
-        "move_right",
-        "move_forward",
-        "move_back"
-    )
+var gravity: float = ProjectSettings.get_setting("physics/3d/default_gravity")
+var player: CharacterBody3D
+var units_parent: Node3D
+var buildings_parent: Node3D
 
-    var direction = Vector3(
-        input_dir.x, 0, input_dir.y
-    ).normalized()
+var elixir: int
+var current_level: int = 1
+var level_finished: bool = false
+var spawn_lock: bool = false
 
-    if direction:
-        velocity.x = direction.x * speed
-        velocity.z = direction.z * speed
-    else:
-        velocity.x = move_toward(velocity.x, 0, speed)
-        velocity.z = move_toward(velocity.z, 0, speed)
+# نخزن بيانات كل جندي وكل مبنى بقواميس داخل نفس السكربت
+var units_data: Dictionary = {}      # unit_node -> { "target": Node3D, "timer": float }
+var buildings_data: Dictionary = {}  # building_node -> { "hp": int }
+var unit_template: Node3D = null
 
-    if not is_on_floor():
-        velocity.y -= gravity * delta
-    else:
-        velocity.y = 0
+func _ready() -> void:
+	player = get_node_or_null(player_path)
+	units_parent = get_node_or_null(units_parent_path)
+	buildings_parent = get_node_or_null(buildings_parent_path)
 
-    move_and_slide()
+	# ناخذ أول جندي موجود تحت Units كقالب للاستنساخ عند الإنزال
+	if units_parent and units_parent.get_child_count() > 0:
+		unit_template = units_parent.get_child(0)
+		unit_template.visible = false
+		unit_template.set_physics_process(false)
+
+	setup_level(current_level)
+
+func setup_level(lvl: int) -> void:
+	level_finished = false
+	elixir = starting_elixir
+	units_data.clear()
+	buildings_data.clear()
+
+	# إزالة أي جنود قديمين ما عدا القالب المخفي
+	if units_parent:
+		for child in units_parent.get_children():
+			if child != unit_template:
+				child.queue_free()
+
+	# تجهيز صحة كل مبنى حسب رقم المرحلة
+	if buildings_parent:
+		for b in buildings_parent.get_children():
+			if b is Node3D:
+				b.visible = true
+				buildings_data[b] = { "hp": building_hp_per_level * lvl }
+
+	print("المرحلة ", lvl, " جاهزة | الإكسير: ", elixir)
+
+func _physics_process(delta: float) -> void:
+	if level_finished:
+		return
+
+	_handle_player(delta)
+	_handle_spawn_input()
+	_handle_units(delta)
+	_check_level_clear()
+
+func _handle_player(delta: float) -> void:
+	if player == null:
+		return
+
+	if not player.is_on_floor():
+		player.velocity.y -= gravity * delta
+
+	if Input.is_action_just_pressed("ui_accept") and player.is_on_floor():
+		player.velocity.y = jump_velocity
+
+	var input_dir := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+	var direction := (player.transform.basis * Vector3(input_dir.x, 0.0, input_dir.y)).normalized()
+
+	if direction != Vector3.ZERO:
+		player.velocity.x = direction.x * move_speed
+		player.velocity.z = direction.z * move_speed
+	else:
+		player.velocity.x = move_toward(player.velocity.x, 0.0, move_speed)
+		player.velocity.z = move_toward(player.velocity.z, 0.0, move_speed)
+
+	player.move_and_slide()
+
+func _handle_spawn_input() -> void:
+	# إنزال جندي بزر الفأرة الأيسر أو مفتاح E / ui_focus_next
+	if Input.is_action_just_pressed("ui_focus_next") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		spawn_unit()
+
+func spawn_unit() -> void:
+	if spawn_lock or elixir < unit_cost or unit_template == null or units_parent == null or player == null:
+		return
+
+	elixir -= unit_cost
+	var u: Node3D = unit_template.duplicate()
+	u.visible = true
+	units_parent.add_child(u)
+	u.global_position = player.global_position + (-player.transform.basis.z * 2.0)
+
+	units_data[u] = { "target": null, "timer": 0.0 }
+	print("نزل جندي | الإكسير المتبقي: ", elixir)
+
+	spawn_lock = true
+	await get_tree().create_timer(0.35).timeout
+	spawn_lock = false
+
+func _handle_units(delta: float) -> void:
+	for u in units_data.keys():
+		if not is_instance_valid(u):
+			units_data.erase(u)
+			continue
+
+		var info: Dictionary = units_data[u]
+		var target: Node3D = info["target"]
+
+		# اختيار أقرب مبنى حي إذا ماكو هدف أو تدمّر الهدف
+		if target == null or not is_instance_valid(target) or not buildings_data.has(target):
+			target = _find_nearest_building(u.global_position)
+			info["target"] = target
+
+		if target == null:
+			continue
+
+		var dist := u.global_position.distance_to(target.global_position)
+		if dist > attack_range:
+			var dir := (target.global_position - u.global_position)
+			dir.y = 0.0
+			dir = dir.normalized()
+			if u is CharacterBody3D:
+				u.velocity = dir * unit_speed
+				u.move_and_slide()
+			else:
+				u.global_position += dir * unit_speed * delta
+
+			var look_pos := Vector3(target.global_position.x, u.global_position.y, target.global_position.z)
+			if u.global_position.distance_to(look_pos) > 0.01:
+				u.look_at(look_pos)
+		else:
+			if u is CharacterBody3D:
+				u.velocity = Vector3.ZERO
+				u.move_and_slide()
+
+			info["timer"] += delta
+			if info["timer"] >= attack_cooldown:
+				info["timer"] = 0.0
+				_damage_building(target, attack_damage)
+
+func _find_nearest_building(from_pos: Vector3) -> Node3D:
+	var best: Node3D = null
+	var best_dist := INF
+	for b in buildings_data.keys():
+		if is_instance_valid(b):
+			var d := from_pos.distance_to(b.global_position)
+			if d < best_dist:
+				best_dist = d
+				best = b
+	return best
+
+func _damage_building(b: Node3D, dmg: int) -> void:
+	if not buildings_data.has(b):
+		return
+
+	buildings_data[b]["hp"] -= dmg
+	print("المبنى ", b.name, " | الصحة المتبقية: ", buildings_data[b]["hp"])
+
+	if buildings_data[b]["hp"] <= 0:
+		buildings_data.erase(b)
+		b.visible = false
+		b.queue_free()
+		print("تم تدمير المبنى: ", b.name)
+
+func _check_level_clear() -> void:
+	if buildings_data.is_empty():
+		level_finished = true
+		print("انتهت المرحلة ", current_level, " بنجاح!")
+
+		# إذا حاط مسارات مشاهد بالـ Level Scenes ينتقل للمشهد التالي، وإلا يزيد رقم المرحلة ويزيد صعوبة المباني بنفس المشهد
+		var idx := current_level - 1
+		if idx < level_scenes.size() and level_scenes[idx] != "":
+			get_tree().change_scene_to_file(level_scenes[idx])
+		else:
+			current_level += 1
+			await get_tree().create_timer(1.5).timeout
+			setup_level(current_level)
