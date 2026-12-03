@@ -90,7 +90,7 @@ jobs:
               minSdk 24
               targetSdk 35
               versionCode 1
-              versionName "1.0"
+              versionName "2.1"
             }
             buildTypes {
               release {
@@ -141,20 +141,35 @@ jobs:
               setContentView(new DriverWorldView(this));
             }
 
+            static class Building {
+              RectF rect;
+              int wallColor, roofColor, windowColor;
+              Building(float l, float t, float r, float b, int wall, int roof, int win) {
+                this.rect = new RectF(l, t, r, b);
+                this.wallColor = wall;
+                this.roofColor = roof;
+                this.windowColor = win;
+              }
+            }
+
             static class Person {
-              float x, y, vx, vy;
-              int color;
-              Person(float x, float y, float vx, float vy, int color) {
-                this.x = x; this.y = y; this.vx = vx; this.vy = vy; this.color = color;
+              float x, y, vx, vy, angle;
+              int shirtColor, pantsColor;
+              float stridePhase;
+              Person(float x, float y, float vx, float vy, int shirt, int pants) {
+                this.x = x; this.y = y; this.vx = vx; this.vy = vy;
+                this.shirtColor = shirt; this.pantsColor = pants;
+                this.angle = (float) Math.toDegrees(Math.atan2(vy, vx));
               }
             }
 
             static class Car {
               float x, y, angle, speed;
-              int bodyColor;
+              int bodyColor, roofColor;
               boolean isPolice;
-              Car(float x, float y, float angle, int bodyColor, boolean isPolice) {
-                this.x = x; this.y = y; this.angle = angle; this.bodyColor = bodyColor; this.isPolice = isPolice;
+              Car(float x, float y, float angle, int bodyColor, int roofColor, boolean isPolice) {
+                this.x = x; this.y = y; this.angle = angle;
+                this.bodyColor = bodyColor; this.roofColor = roofColor; this.isPolice = isPolice;
               }
             }
 
@@ -163,13 +178,14 @@ jobs:
               private final Handler handler = new Handler();
               private final Random random = new Random();
 
-              // العالم الكبير (خريطة أوسع من الشاشة)
               private final float worldW = 2400f;
               private final float worldH = 2400f;
 
-              // حالة اللاعب (داخل سيارة أو يمشي على رجليه)
               private boolean inCar = true;
-              private float playerX = 1200f, playerY = 1200f;
+              private boolean walkBoost = false;
+              private float playerX = 1120f, playerY = 1120f, playerAngle = 0f;
+              private float walkStep = 0f;
+
               private int wantedStars = 0;
               private int cash = 0;
               private int health = 100;
@@ -179,13 +195,14 @@ jobs:
               private Car playerCar;
               private final ArrayList<Car> cars = new ArrayList<>();
               private final ArrayList<Person> people = new ArrayList<>();
-              private final ArrayList<RectF> buildings = new ArrayList<>();
+              private final ArrayList<Building> buildings = new ArrayList<>();
 
-              // أزرار التحكم باللمس
               private float joyBaseX, joyBaseY, joyKnobX, joyKnobY;
               private boolean joyActive = false;
               private float moveX = 0f, moveY = 0f;
-              private final RectF actionBtn = new RectF();
+
+              private final RectF entryBtn = new RectF();
+              private final RectF walkBtn = new RectF();
 
               private final Runnable loop = new Runnable() {
                 @Override
@@ -209,61 +226,67 @@ jobs:
                 cars.clear();
                 people.clear();
 
-                // مباني موزعة على مربعات الشوارع
-                int[] colors = {
-                  Color.rgb(95, 105, 118),
-                  Color.rgb(135, 110, 90),
-                  Color.rgb(80, 95, 110),
-                  Color.rgb(120, 120, 125)
+                int[][] palettes = {
+                  {Color.rgb(122, 132, 146), Color.rgb(88, 96, 108), Color.rgb(190, 225, 245)},
+                  {Color.rgb(168, 128, 96), Color.rgb(125, 92, 68), Color.rgb(245, 225, 180)},
+                  {Color.rgb(104, 122, 138), Color.rgb(72, 86, 100), Color.rgb(180, 215, 235)},
+                  {Color.rgb(142, 138, 132), Color.rgb(102, 98, 94), Color.rgb(220, 230, 235)}
                 };
+
                 int idx = 0;
                 for (float bx = 180f; bx < worldW - 350f; bx += 460f) {
                   for (float by = 180f; by < worldH - 350f; by += 460f) {
-                    buildings.add(new RectF(bx, by, bx + 260f, by + 260f));
+                    int[] p = palettes[idx % palettes.length];
+                    buildings.add(new Building(bx, by, bx + 260f, by + 260f, p[0], p[1], p[2]));
                     idx++;
                   }
                 }
 
-                // سيارة اللاعب الرئيسية
-                playerCar = new Car(1120f, 1120f, 0f, Color.rgb(230, 55, 55), false);
+                playerCar = new Car(1080f, 1100f, 0f, Color.rgb(215, 45, 45), Color.rgb(165, 25, 25), false);
                 cars.add(playerCar);
 
-                // سيارات مدنية وشرطة بالشوارع
-                int[] carColors = {
-                  Color.rgb(40, 150, 230),
-                  Color.rgb(240, 190, 40),
-                  Color.rgb(60, 195, 110),
-                  Color.rgb(235, 235, 240)
+                int[][] carPalettes = {
+                  {Color.rgb(35, 130, 215), Color.rgb(22, 92, 160)},
+                  {Color.rgb(230, 175, 30), Color.rgb(185, 135, 18)},
+                  {Color.rgb(45, 175, 100), Color.rgb(30, 125, 70)},
+                  {Color.rgb(225, 228, 232), Color.rgb(175, 180, 188)}
                 };
-                for (int i = 0; i < 8; i++) {
+                for (int i = 0; i < 10; i++) {
                   float cx = 100f + random.nextInt(5) * 460f;
-                  float cy = 200f + random.nextFloat() * (worldH - 400f);
-                  cars.add(new Car(cx, cy, 90f, carColors[i % carColors.length], false));
-                }
-                for (int i = 0; i < 3; i++) {
-                  cars.add(new Car(560f + i * 460f, 560f, 0f, Color.rgb(30, 40, 60), true));
+                  float cy = 220f + random.nextFloat() * (worldH - 440f);
+                  int[] cp = carPalettes[i % carPalettes.length];
+                  cars.add(new Car(cx, cy, 90f, cp[0], cp[1], false));
                 }
 
-                // أشخاص يمشون على الأرصفة
-                int[] shirtColors = {
-                  Color.rgb(255, 140, 0),
-                  Color.rgb(180, 90, 230),
-                  Color.rgb(70, 210, 210),
-                  Color.rgb(255, 105, 150),
-                  Color.rgb(250, 240, 130)
+                for (int i = 0; i < 3; i++) {
+                  cars.add(new Car(560f + i * 460f, 560f, 0f, Color.rgb(240, 244, 248), Color.rgb(25, 35, 55), true));
+                }
+
+                int[] shirts = {
+                  Color.rgb(245, 125, 35),
+                  Color.rgb(70, 150, 235),
+                  Color.rgb(235, 85, 125),
+                  Color.rgb(85, 195, 115),
+                  Color.rgb(245, 215, 65)
                 };
-                for (int i = 0; i < 28; i++) {
+                int[] pants = {
+                  Color.rgb(42, 52, 72),
+                  Color.rgb(65, 70, 80),
+                  Color.rgb(35, 40, 50)
+                };
+                for (int i = 0; i < 34; i++) {
                   float px = 140f + random.nextFloat() * (worldW - 280f);
                   float py = 140f + random.nextFloat() * (worldH - 280f);
-                  float vx = (random.nextBoolean() ? 1 : -1) * (1.2f + random.nextFloat());
-                  float vy = (random.nextBoolean() ? 1 : -1) * (1.2f + random.nextFloat());
-                  people.add(new Person(px, py, vx, vy, shirtColors[i % shirtColors.length]));
+                  float vx = (random.nextBoolean() ? 1 : -1) * (1.1f + random.nextFloat() * 0.8f);
+                  float vy = (random.nextBoolean() ? 1 : -1) * (1.1f + random.nextFloat() * 0.8f);
+                  people.add(new Person(px, py, vx, vy, shirts[i % shirts.length], pants[i % pants.length]));
                 }
               }
 
               private boolean hitsBuilding(float x, float y, float pad) {
-                for (RectF b : buildings) {
-                  if (x + pad > b.left && x - pad < b.right && y + pad > b.top && y - pad < b.bottom) {
+                for (Building b : buildings) {
+                  RectF r = b.rect;
+                  if (x + pad > r.left && x - pad < r.right && y + pad > r.top && y - pad < r.bottom) {
                     return true;
                   }
                 }
@@ -273,12 +296,11 @@ jobs:
               private void updateWorld() {
                 tick++;
 
-                // تحريك اللاعب (سواقة أو مشي)
                 if (inCar && playerCar != null) {
                   if (Math.hypot(moveX, moveY) > 0.15f) {
                     float targetAngle = (float) Math.toDegrees(Math.atan2(moveY, moveX));
                     playerCar.angle = targetAngle;
-                    playerCar.speed = Math.min(11f, playerCar.speed + 0.45f);
+                    playerCar.speed = Math.min(11.5f, playerCar.speed + 0.45f);
                   } else {
                     playerCar.speed *= 0.92f;
                   }
@@ -299,25 +321,32 @@ jobs:
 
                   playerX = playerCar.x;
                   playerY = playerCar.y;
+                  playerAngle = playerCar.angle;
                 } else {
-                  float nx = playerX + moveX * 5.2f;
-                  float ny = playerY + moveY * 5.2f;
-                  if (nx > 40f && nx < worldW - 40f && !hitsBuilding(nx, playerY, 18f)) playerX = nx;
-                  if (ny > 40f && ny < worldH - 40f && !hitsBuilding(playerX, ny, 18f)) playerY = ny;
+                  double mag = Math.hypot(moveX, moveY);
+                  if (mag > 0.12) {
+                    float speed = walkBoost ? 7.5f : 4.6f;
+                    playerAngle = (float) Math.toDegrees(Math.atan2(moveY, moveX));
+                    float nx = playerX + moveX * speed;
+                    float ny = playerY + moveY * speed;
+                    if (nx > 40f && nx < worldW - 40f && !hitsBuilding(nx, playerY, 18f)) playerX = nx;
+                    if (ny > 40f && ny < worldH - 40f && !hitsBuilding(playerX, ny, 18f)) playerY = ny;
+                    walkStep += walkBoost ? 0.35f : 0.22f;
+                  }
                 }
 
-                // تحريك المشاة (الأشخاص)
                 for (Person p : people) {
+                  p.stridePhase += 0.18f;
                   float nx = p.x + p.vx;
                   float ny = p.y + p.vy;
-                  if (nx < 60f || nx > worldW - 60f || hitsBuilding(nx, p.y, 14f)) p.vx = -p.vx;
+                  if (nx < 60f || nx > worldW - 60f || hitsBuilding(nx, p.y, 16f)) p.vx = -p.vx;
                   else p.x = nx;
-                  if (ny < 60f || ny > worldH - 60f || hitsBuilding(p.x, ny, 14f)) p.vy = -p.vy;
+                  if (ny < 60f || ny > worldH - 60f || hitsBuilding(p.x, ny, 16f)) p.vy = -p.vy;
                   else p.y = ny;
+                  p.angle = (float) Math.toDegrees(Math.atan2(p.vy, p.vx));
 
-                  // إذا اقتربت السيارة بسرعة، الشخص يركض بعيداً
                   float d = (float) Math.hypot(p.x - playerX, p.y - playerY);
-                  if (d < 110f && d > 1f) {
+                  if (d < 115f && d > 1f) {
                     p.x += ((p.x - playerX) / d) * 3.2f;
                     p.y += ((p.y - playerY) / d) * 3.2f;
                     if (inCar && playerCar != null && playerCar.speed > 6.5f && d < 42f) {
@@ -327,7 +356,6 @@ jobs:
                   }
                 }
 
-                // تحريك السيارات الأخرى والشرطة
                 for (Car c : cars) {
                   if (c == playerCar && inCar) continue;
 
@@ -336,7 +364,7 @@ jobs:
                     float dy = playerY - c.y;
                     float dist = (float) Math.hypot(dx, dy);
                     c.angle = (float) Math.toDegrees(Math.atan2(dy, dx));
-                    float pSpeed = 5.5f + wantedStars * 0.8f;
+                    float pSpeed = 5.6f + wantedStars * 0.8f;
                     float nx = c.x + (float) Math.cos(Math.toRadians(c.angle)) * pSpeed;
                     float ny = c.y + (float) Math.sin(Math.toRadians(c.angle)) * pSpeed;
                     if (!hitsBuilding(nx, c.y, 32f)) c.x = nx;
@@ -350,7 +378,6 @@ jobs:
                       }
                     }
                   } else {
-                    // حركة مرور عادية
                     float nx = c.x + (float) Math.cos(Math.toRadians(c.angle)) * 3.0f;
                     float ny = c.y + (float) Math.sin(Math.toRadians(c.angle)) * 3.0f;
                     if (nx < 80f || nx > worldW - 80f || ny < 80f || ny > worldH - 80f || hitsBuilding(nx, ny, 34f)) {
@@ -371,14 +398,15 @@ jobs:
               private void toggleCarEntry() {
                 if (inCar) {
                   inCar = false;
+                  walkBoost = false;
                   if (playerCar != null) {
                     playerCar.speed = 0f;
-                    playerX = playerCar.x + 48f;
+                    playerX = playerCar.x + 52f;
                     playerY = playerCar.y;
                   }
                 } else {
                   Car nearest = null;
-                  float bestDist = 95f;
+                  float bestDist = 105f;
                   for (Car c : cars) {
                     float d = (float) Math.hypot(c.x - playerX, c.y - playerY);
                     if (d < bestDist) {
@@ -389,6 +417,7 @@ jobs:
                   if (nearest != null) {
                     playerCar = nearest;
                     inCar = true;
+                    walkBoost = false;
                     if (nearest.isPolice) {
                       wantedStars = Math.min(5, wantedStars + 2);
                     }
@@ -402,27 +431,115 @@ jobs:
                 canvas.rotate(c.angle);
 
                 // ظل السيارة
-                paint.setColor(Color.argb(90, 0, 0, 0));
-                canvas.drawRoundRect(-36f, -20f, 38f, 22f, 10f, 10f, paint);
+                paint.setColor(Color.argb(105, 0, 0, 0));
+                canvas.drawRoundRect(-40f, -20f, 42f, 24f, 11f, 11f, paint);
+
+                // العجلات الأربع
+                paint.setColor(Color.rgb(20, 22, 26));
+                canvas.drawRoundRect(-28f, -24f, -14f, -18f, 3f, 3f, paint);
+                canvas.drawRoundRect(14f, -24f, 28f, -18f, 3f, 3f, paint);
+                canvas.drawRoundRect(-28f, 18f, -14f, 24f, 3f, 3f, paint);
+                canvas.drawRoundRect(14f, 18f, 28f, 24f, 3f, 3f, paint);
 
                 // هيكل السيارة
                 paint.setColor(c.bodyColor);
-                canvas.drawRoundRect(-34f, -18f, 34f, 18f, 9f, 9f, paint);
+                canvas.drawRoundRect(-38f, -19f, 38f, 19f, 10f, 10f, paint);
 
-                // الزجاج الأمامي والخلفي
-                paint.setColor(Color.rgb(170, 220, 245));
-                canvas.drawRect(8f, -13f, 20f, 13f, paint);
-                canvas.drawRect(-22f, -13f, -13f, 13f, paint);
+                // السقف والزجاج
+                paint.setColor(c.roofColor);
+                canvas.drawRoundRect(-20f, -14f, 14f, 14f, 6f, 6f, paint);
+                paint.setColor(Color.rgb(165, 220, 245));
+                canvas.drawRoundRect(8f, -13f, 22f, 13f, 4f, 4f, paint);
+                canvas.drawRoundRect(-26f, -13f, -16f, 13f, 4f, 4f, paint);
 
-                // أضواء الشرطة الوامضة
+                // المصابيح الأمامية والخلفية
+                paint.setColor(Color.rgb(255, 245, 170));
+                canvas.drawRect(35f, -15f, 39f, -8f, paint);
+                canvas.drawRect(35f, 8f, 39f, 15f, paint);
+                paint.setColor(Color.rgb(230, 35, 35));
+                canvas.drawRect(-39f, -15f, -35f, -8f, paint);
+                canvas.drawRect(-39f, 8f, -35f, 15f, paint);
+
+                // أضواء الشرطة
                 if (c.isPolice) {
                   paint.setColor((tick / 6) % 2 == 0 ? Color.RED : Color.BLUE);
-                  canvas.drawRect(-4f, -12f, 4f, 0f, paint);
+                  canvas.drawRect(-5f, -12f, 5f, 0f, paint);
                   paint.setColor((tick / 6) % 2 == 0 ? Color.BLUE : Color.RED);
-                  canvas.drawRect(-4f, 0f, 4f, 12f, paint);
+                  canvas.drawRect(-5f, 0f, 5f, 12f, paint);
                 }
 
                 canvas.restore();
+              }
+
+              private void drawPerson(Canvas canvas, Person p, boolean isPlayer, float phase) {
+                canvas.save();
+                canvas.translate(p.x, p.y);
+                canvas.rotate(p.angle);
+
+                float swing = (float) Math.sin(phase) * 7f;
+
+                // ظل الشخص
+                paint.setColor(Color.argb(95, 0, 0, 0));
+                canvas.drawOval(-12f, -9f, 14f, 12f, paint);
+
+                // حركة القدمين أثناء المشي
+                paint.setColor(p.pantsColor);
+                canvas.drawRoundRect(-4f + swing, -9f, 5f + swing, -3f, 2f, 2f, paint);
+                canvas.drawRoundRect(-4f - swing, 3f, 5f - swing, 9f, 2f, 2f, paint);
+
+                // الكتفين والملابس
+                paint.setColor(p.shirtColor);
+                canvas.drawRoundRect(-8f, -12f, 8f, 12f, 6f, 6f, paint);
+
+                // الرأس
+                paint.setColor(Color.rgb(245, 205, 172));
+                canvas.drawCircle(2f, 0f, 7.5f, paint);
+
+                // الشعر
+                paint.setColor(isPlayer ? Color.rgb(40, 30, 25) : Color.rgb(55, 45, 40));
+                canvas.drawArc(-5.5f, -7.5f, 9.5f, 7.5f, 110f, 140f, true, paint);
+
+                if (isPlayer) {
+                  paint.setStyle(Paint.Style.STROKE);
+                  paint.setStrokeWidth(2.5f);
+                  paint.setColor(Color.YELLOW);
+                  canvas.drawCircle(0f, 0f, 17f, paint);
+                  paint.setStyle(Paint.Style.FILL);
+                }
+
+                canvas.restore();
+              }
+
+              private void drawBuilding(Canvas canvas, Building b) {
+                RectF r = b.rect;
+
+                // الرصيف المحيط بالبناية
+                paint.setColor(Color.rgb(162, 166, 172));
+                canvas.drawRect(r.left - 26f, r.top - 26f, r.right + 26f, r.bottom + 26f, paint);
+
+                // ظل البناية على الأرض
+                paint.setColor(Color.argb(95, 0, 0, 0));
+                canvas.drawRect(r.left + 14f, r.top + 14f, r.right + 18f, r.bottom + 18f, paint);
+
+                // الجدران الخارجية للبناية
+                paint.setColor(b.wallColor);
+                canvas.drawRect(r, paint);
+
+                // سطح البناية الداخلي
+                RectF roof = new RectF(r.left + 22f, r.top + 22f, r.right - 22f, r.bottom - 22f);
+                paint.setColor(b.roofColor);
+                canvas.drawRect(roof, paint);
+
+                // نوافذ على الجوانب الأربعة
+                paint.setColor(b.windowColor);
+                for (float wx = r.left + 32f; wx < r.right - 36f; wx += 48f) {
+                  canvas.drawRect(wx, r.top + 6f, wx + 22f, r.top + 15f, paint);
+                  canvas.drawRect(wx, r.bottom - 15f, wx + 22f, r.bottom - 6f, paint);
+                }
+                for (float wy = r.top + 32f; wy < r.bottom - 36f; wy += 48f) {
+                  canvas.drawRect(r.left + 6f, wy, r.left + 15f, wy + 22f, paint);
+                  canvas.drawRect(r.right - 15f, wy, r.right - 6f, wy + 22f, paint);
+                }
               }
 
               @Override
@@ -431,8 +548,7 @@ jobs:
                 int w = getWidth();
                 int h = getHeight();
 
-                // خلفية الإسفلت
-                canvas.drawColor(Color.rgb(52, 56, 62));
+                canvas.drawColor(Color.rgb(54, 58, 64));
 
                 float camX = playerX - w / 2f;
                 float camY = playerY - h / 2f;
@@ -441,7 +557,7 @@ jobs:
                 canvas.translate(-camX, -camY);
 
                 // خطوط الشوارع
-                paint.setColor(Color.rgb(220, 220, 200));
+                paint.setColor(Color.rgb(225, 222, 195));
                 paint.setStrokeWidth(4f);
                 for (float x = 100f; x < worldW; x += 460f) {
                   for (float y = 60f; y < worldH; y += 80f) {
@@ -449,47 +565,36 @@ jobs:
                   }
                 }
 
-                // الأرصفة والمباني
-                for (RectF b : buildings) {
-                  paint.setColor(Color.rgb(150, 155, 160));
-                  canvas.drawRect(b.left - 24f, b.top - 24f, b.right + 24f, b.bottom + 24f, paint);
-
-                  paint.setColor(Color.rgb(88, 98, 112));
-                  canvas.drawRect(b, paint);
-
-                  paint.setColor(Color.rgb(65, 72, 82));
-                  canvas.drawRect(b.left + 18f, b.top + 18f, b.right - 18f, b.bottom - 18f, paint);
+                // المباني
+                for (Building b : buildings) {
+                  drawBuilding(canvas, b);
                 }
 
-                // رسم الأشخاص (المشاة)
+                // الأشخاص
                 for (Person p : people) {
-                  paint.setColor(p.color);
-                  canvas.drawCircle(p.x, p.y, 12f, paint);
-                  paint.setColor(Color.rgb(245, 205, 175));
-                  canvas.drawCircle(p.x, p.y, 6f, paint);
+                  drawPerson(canvas, p, false, p.stridePhase);
                 }
 
-                // رسم السيارات
+                // السيارات
                 for (Car c : cars) {
                   drawCar(canvas, c);
                 }
 
-                // رسم اللاعب إذا نزل من السيارة يمشي على رجليه
+                // اللاعب عندما يمشي على رجليه
                 if (!inCar) {
-                  paint.setColor(Color.YELLOW);
-                  canvas.drawCircle(playerX, playerY, 14f, paint);
-                  paint.setColor(Color.BLACK);
-                  canvas.drawCircle(playerX, playerY, 6f, paint);
+                  Person me = new Person(playerX, playerY, 0f, 0f, Color.rgb(245, 185, 35), Color.rgb(30, 45, 75));
+                  me.angle = playerAngle;
+                  drawPerson(canvas, me, true, walkStep);
                 }
 
                 canvas.restore();
 
-                // واجهة المعلومات العلوية
-                paint.setColor(Color.argb(170, 15, 20, 25));
+                // الشريط العلوي للمعلومات
+                paint.setColor(Color.argb(180, 15, 20, 26));
                 canvas.drawRect(0, 0, w, 115f, paint);
 
                 paint.setColor(Color.WHITE);
-                paint.setTextSize(36f);
+                paint.setTextSize(35f);
                 canvas.drawText("الصحة: " + health + "%   المال: $" + cash, 28f, 48f, paint);
 
                 String stars = "";
@@ -498,15 +603,25 @@ jobs:
                 paint.setColor(wantedStars > 0 ? Color.rgb(255, 210, 50) : Color.rgb(110, 235, 140));
                 canvas.drawText("الشرطة: " + stars, 28f, 94f, paint);
 
-                // زر ركوب / نزول من السيارة
-                actionBtn.set(w - 260f, h - 220f, w - 35f, h - 95f);
-                paint.setColor(inCar ? Color.rgb(225, 120, 30) : Color.rgb(40, 175, 95));
-                canvas.drawRoundRect(actionBtn, 24f, 24f, paint);
+                // زر ركوب / نزول
+                entryBtn.set(w - 265f, h - 220f, w - 35f, h - 105f);
+                paint.setColor(inCar ? Color.rgb(225, 115, 28) : Color.rgb(42, 175, 95));
+                canvas.drawRoundRect(entryBtn, 22f, 22f, paint);
                 paint.setColor(Color.WHITE);
-                paint.setTextSize(34f);
-                canvas.drawText(inCar ? "نزول" : "ركوب سيارة", actionBtn.left + 32f, actionBtn.centerY() + 12f, paint);
+                paint.setTextSize(32f);
+                canvas.drawText(inCar ? "نزول" : "ركوب سيارة", entryBtn.left + 36f, entryBtn.centerY() + 11f, paint);
 
-                // دائرة عصا التحكم (Joystick)
+                // زر مشي / ركض عندما يكون اللاعب خارج السيارة
+                if (!inCar) {
+                  walkBtn.set(w - 265f, h - 355f, w - 35f, h - 240f);
+                  paint.setColor(walkBoost ? Color.rgb(210, 55, 55) : Color.rgb(45, 130, 215));
+                  canvas.drawRoundRect(walkBtn, 22f, 22f, paint);
+                  paint.setColor(Color.WHITE);
+                  paint.setTextSize(32f);
+                  canvas.drawText(walkBoost ? "مشي عادي" : "مشي سريع", walkBtn.left + 44f, walkBtn.centerY() + 11f, paint);
+                }
+
+                // عصا التحكم
                 if (!joyActive) {
                   joyBaseX = 165f;
                   joyBaseY = h - 165f;
@@ -515,11 +630,11 @@ jobs:
                 }
                 paint.setColor(Color.argb(95, 255, 255, 255));
                 canvas.drawCircle(joyBaseX, joyBaseY, 95f, paint);
-                paint.setColor(Color.argb(190, 255, 255, 255));
+                paint.setColor(Color.argb(195, 255, 255, 255));
                 canvas.drawCircle(joyKnobX, joyKnobY, 42f, paint);
 
                 if (busted) {
-                  paint.setColor(Color.argb(190, 0, 0, 0));
+                  paint.setColor(Color.argb(195, 0, 0, 0));
                   canvas.drawRect(0, 0, w, h, paint);
                   paint.setColor(Color.rgb(255, 75, 75));
                   paint.setTextSize(68f);
@@ -538,6 +653,7 @@ jobs:
                     wantedStars = 0;
                     cash = 0;
                     inCar = true;
+                    walkBoost = false;
                     busted = false;
                     setupCity();
                     handler.removeCallbacks(loop);
@@ -549,9 +665,15 @@ jobs:
                 float x = event.getX();
                 float y = event.getY();
 
-                if (event.getAction() == MotionEvent.ACTION_DOWN && actionBtn.contains(x, y)) {
-                  toggleCarEntry();
-                  return true;
+                if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                  if (entryBtn.contains(x, y)) {
+                    toggleCarEntry();
+                    return true;
+                  }
+                  if (!inCar && walkBtn.contains(x, y)) {
+                    walkBoost = !walkBoost;
+                    return true;
+                  }
                 }
 
                 switch (event.getAction()) {
