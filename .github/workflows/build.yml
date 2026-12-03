@@ -34,11 +34,10 @@ jobs:
           fi
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
-          cache: "gradle"
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -58,7 +57,6 @@ jobs:
           mkdir -p project
           unzip -q madinati_android_project.zip -d project
 
-          # إذا كان داخل الأرشيف مجلد واحد فقط يحوي gradlew أو settings.gradle، ننقله للداخل مباشرة
           SUBDIR_COUNT=$(find project -mindepth 1 -maxdepth 1 -type d | wc -l)
           FILE_COUNT=$(find project -mindepth 1 -maxdepth 1 -type f | wc -l)
           if [ "$SUBDIR_COUNT" -eq 1 ] && [ "$FILE_COUNT" -eq 0 ]; then
